@@ -60,6 +60,8 @@ def run() -> None:
             headers={"Authorization": "Bearer " + token},
         ) as client:
             api = Management(client)
+            if args.mode == "explain":
+                args.mode = "plan"
             if args.mode == "status":
                 state = State.load(path)
                 for key, entry in state.entries.items():
