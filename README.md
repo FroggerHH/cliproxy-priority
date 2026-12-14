@@ -94,3 +94,42 @@ cd ~/.local/share/cliproxy-priority
 ```
 
 restore возвращает исходный приоритет зарегистрированным аккаунтам, включая отключённые, сохраняя статус отключения. Пропущенные и вручную изменённые записи требуют сверки. Для изменения состава после успешного отката архивируйте state.json вне проекта и повторите регистрацию. Для отзыва дополнительного ключа после отката удалите только установленный priority.conf, выполните daemon-reload и перезапустите CLIProxy в паузе. Затем удалите два файла ключа.
+
+## Наблюдение и история
+
+Команда `status` показывает управляемые записи, подробный разбор решений даёт `plan`, `history` печатает последние наблюдения без имён аккаунтов, `doctor` сверяет состав credential-пула и свежесть квот.
+
+История хранится в `~/.local/state/cliproxy-priority/history.sqlite3`. В ней нет email, токенов или имён файлов. Она предназначена для анализа сгорающих лимитов и проверки алгоритма. Базу можно удалить после остановки таймера.
+
+```sh
+cliproxy-priority status
+cliproxy-priority history
+cliproxy-priority doctor
+cliproxy-priority plan
+```
+
+## Согласованные настройки CLIProxyAPI
+
+На сервере применены и проверены конфигурационные значения:
+
+```yaml
+routing:
+  strategy: round-robin
+  session-affinity: true
+  session-affinity-ttl: 4h
+  session-affinity-subagents: false
+  session-affinity-rebind-on: any
+  retry:
+    request-retry: 3
+    max-retry-credentials: 0
+    max-retry-interval: 30
+  cooldown:
+    save-cooldown-status: true
+upstream:
+  codex:
+    stream-bootstrap-buffering: true
+```
+
+В `~/.codex/config.toml` клиента включён `supports_websockets = true`. Постоянный debug CLIProxy отключён. Текущие и дочерние сессии не принудительно переводятся на новую подписку: session affinity сохраняет уже выбранный аккаунт, а перегрузка остаётся поводом для failover.
+
+История не является источником маршрутизации. Это намеренно. Сначала нужно накопить измерения, затем отдельно менять политику и сравнивать её с фактом.
