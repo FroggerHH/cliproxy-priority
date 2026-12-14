@@ -107,3 +107,29 @@ cliproxy-priority history
 cliproxy-priority doctor
 cliproxy-priority plan
 ```
+
+## Согласованные настройки CLIProxyAPI
+
+На сервере применены и проверены конфигурационные значения:
+
+```yaml
+routing:
+  strategy: round-robin
+  session-affinity: true
+  session-affinity-ttl: 4h
+  session-affinity-subagents: false
+  session-affinity-rebind-on: any
+  retry:
+    request-retry: 3
+    max-retry-credentials: 0
+    max-retry-interval: 30
+  cooldown:
+    save-cooldown-status: true
+upstream:
+  codex:
+    stream-bootstrap-buffering: true
+```
+
+В `~/.codex/config.toml` клиента включён `supports_websockets = true`. Постоянный debug CLIProxy отключён. Текущие и дочерние сессии не принудительно переводятся на новую подписку: session affinity сохраняет уже выбранный аккаунт, а перегрузка остаётся поводом для failover.
+
+История не является источником маршрутизации. Это намеренно. Сначала нужно накопить измерения, затем отдельно менять политику и сравнивать её с фактом.
