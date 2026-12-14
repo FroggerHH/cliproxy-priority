@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 
 from .api import Account, Failure, ForbiddenProbe, Management
+from .history import History
 from .policy import Quota, Window, priorities
 
 
@@ -78,7 +79,14 @@ def enroll(accounts: dict[str, Account], baseline: int) -> State:
     return State(baseline, entries)
 
 
-def reconcile(api: Management, state: State, save: Callable[[], None], now: int, mode: str) -> None:
+def reconcile(
+    api: Management,
+    state: State,
+    save: Callable[[], None],
+    now: int,
+    mode: str,
+    history: History | None = None,
+) -> None:
     accounts = api.accounts()
     managed = {}
     problems = []
@@ -129,6 +137,8 @@ def reconcile(api: Management, state: State, save: Callable[[], None], now: int,
             entry.retry_at = 0
         entry.cached = q
         quotas[key] = q
+        if history:
+            history.observation(now=now, key=key, priority=a.priority, quota=q)
     if mode != "restore" and state.probes_blocked:
         problems.append("chatgpt.com probes suspended after HTTP 403")
     targets = (
@@ -171,10 +181,14 @@ def reconcile(api: Management, state: State, save: Callable[[], None], now: int,
         updated = api.accounts().get(key)
         if not updated or updated.priority != target:
             raise Failure("priority readback mismatch")
+        if history:
+            history.change(now, key, a.priority, target)
         entry.last = target
         entry.pending = None
         save()
         changes += 1
+    if history:
+        history.commit()
     print(
         f"mode={mode} managed={len(managed)} fresh={sum(bool(q) for q in quotas.values())} changed={changes}"
     )

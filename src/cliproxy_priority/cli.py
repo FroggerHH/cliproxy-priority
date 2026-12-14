@@ -9,13 +9,24 @@ import httpx
 
 from .api import BASE, Failure, Management
 from .controller import State, enroll, reconcile
+from .history import History
 
 
 def run() -> None:
     parser = argparse.ArgumentParser(description="Reconcile CLIProxy Codex priorities")
     parser.add_argument(
         "mode",
-        choices=("enroll", "plan", "observe", "apply", "restore", "resume-probes"),
+        choices=(
+            "enroll",
+            "plan",
+            "observe",
+            "apply",
+            "restore",
+            "resume-probes",
+            "status",
+            "history",
+            "doctor",
+        ),
         nargs="?",
         default="plan",
     )
@@ -29,6 +40,7 @@ def run() -> None:
     )
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / "state.json"
+    history = History(directory / "history.sqlite3")
     with (directory / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         key_path = (
@@ -48,6 +60,20 @@ def run() -> None:
             headers={"Authorization": "Bearer " + token},
         ) as client:
             api = Management(client)
+            if args.mode == "status":
+                state = State.load(path)
+                for key, entry in state.entries.items():
+                    print(key[:8], "last=" + str(entry.last), "cached=" + str(bool(entry.cached)))
+                return
+            if args.mode == "history":
+                for row in history.recent():
+                    print(*row)
+                return
+            if args.mode == "doctor":
+                accounts = api.accounts()
+                print("credentials", len(accounts), "managed", len(State.load(path).entries))
+                print("fresh", sum(bool(a.quota) for a in accounts.values()))
+                return
             if args.mode == "enroll":
                 if path.exists():
                     raise Failure("already enrolled")
@@ -60,7 +86,8 @@ def run() -> None:
                 state.probes_blocked = False
                 state.save(path)
                 return
-            reconcile(api, state, lambda: state.save(path), int(time.time()), args.mode)
+            reconcile(api, state, lambda: state.save(path), int(time.time()), args.mode, history)
+            history.close()
 
 
 def main() -> int:
