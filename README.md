@@ -120,7 +120,7 @@ routing:
   session-affinity-subagents: false
   session-affinity-rebind-on: any
   retry:
-    request-retry: 3
+    request-retry: 1
     max-retry-credentials: 0
     max-retry-interval: 30
   cooldown:
@@ -128,8 +128,13 @@ routing:
 upstream:
   codex:
     stream-bootstrap-buffering: true
+    stream-bootstrap-timeout: 20s
 ```
 
 В `~/.codex/config.toml` клиента включён `supports_websockets = true`. Постоянный debug CLIProxy отключён. Текущие и дочерние сессии не принудительно переводятся на новую подписку: session affinity сохраняет уже выбранный аккаунт, а перегрузка остаётся поводом для failover.
 
 История не является источником маршрутизации. Это намеренно. Сначала нужно накопить измерения, затем отдельно менять политику и сравнивать её с фактом.
+
+## Почему bootstrap ограничен 20 секундами
+
+Буферизация начала потока позволяет заменить ответ при server_is_overloaded, пока клиент ещё не получил содержательный вывод. Таймаут 20 секунд ограничивает задержку заголовков при зависшем upstream. После этого окна поздняя ошибка передаётся клиенту без повторной генерации.
