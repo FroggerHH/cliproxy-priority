@@ -15,10 +15,17 @@ from .policy import Quota, Window, priorities
 
 @dataclass
 class Entry:
-    last: int
+    last: int | None
     pending: int | None = None
     cached: Quota | None = None
     retry_at: int = 0
+    originally_unset: bool = False
+    clearing: bool = False
+
+    def accepts(self, priority: int | None) -> bool:
+        if priority is None:
+            return self.last is None or self.clearing
+        return priority in (self.last, self.pending)
 
 
 @dataclass
@@ -30,7 +37,8 @@ class State:
     @classmethod
     def load(cls, path: Path) -> "State":
         raw = json.loads(path.read_bytes())
-        if raw.pop("version") != 1:
+        version = raw.pop("version")
+        if version not in (1, 2):
             raise Failure("unsupported state version")
         entries = {}
         for key, item in raw.pop("entries").items():
@@ -50,8 +58,16 @@ class State:
         if not entries or type(state.baseline) is not int or type(state.probes_blocked) is not bool:
             raise Failure("invalid state")
         for entry in entries.values():
-            if type(entry.last) is not int or (
-                entry.pending is not None and type(entry.pending) is not int
+            if (
+                type(entry.originally_unset) is not bool
+                or type(entry.clearing) is not bool
+                or (version == 1 and entry.originally_unset)
+                or (entry.clearing and (not entry.originally_unset or entry.pending is not None))
+                or (
+                    type(entry.last) is not int
+                    and not (entry.originally_unset and entry.last is None)
+                )
+                or (entry.pending is not None and type(entry.pending) is not int)
             ):
                 raise Failure("invalid priority state")
         return state
@@ -59,7 +75,7 @@ class State:
     def save(self, path: Path) -> None:
         tmp = path.with_suffix(".tmp")
         with tmp.open("w") as f:
-            json.dump({"version": 1, **asdict(self)}, f, allow_nan=False)
+            json.dump({"version": 2, **asdict(self)}, f, allow_nan=False)
             f.flush()
             os.fsync(f.fileno())
         tmp.replace(path)
@@ -72,7 +88,9 @@ class State:
 
 def enroll(accounts: dict[str, Account], baseline: int) -> State:
     entries = {
-        k: Entry(baseline) for k, a in accounts.items() if a.enabled and a.priority == baseline
+        k: Entry(a.priority, originally_unset=a.priority is None)
+        for k, a in accounts.items()
+        if a.enabled and a.priority in (None, baseline)
     }
     if not entries:
         raise Failure("no matching accounts")
@@ -88,6 +106,11 @@ def reconcile(
     history: History | None = None,
 ) -> None:
     accounts = api.accounts()
+    if mode in ("observe", "apply"):
+        for key, account in accounts.items():
+            if key not in state.entries and account.enabled and account.priority is None:
+                state.entries[key] = Entry(None, originally_unset=True)
+                print(key[:8], "auto-enrolled")
     managed = {}
     problems = []
     for key, entry in state.entries.items():
@@ -95,11 +118,12 @@ def reconcile(
         if not a or (not a.enabled and mode != "restore"):
             print(key[:8], "missing" if not a else "disabled")
             continue
-        if a.priority not in (entry.last, entry.pending):
+        if not entry.accepts(a.priority):
             problems.append(f"{key[:8]} manual override")
             continue
         entry.last = a.priority
         entry.pending = None
+        entry.clearing = False
         managed[key] = a
 
     quotas: dict[str, Quota | None] = {}
@@ -137,23 +161,24 @@ def reconcile(
             entry.retry_at = 0
         entry.cached = q
         quotas[key] = q
-        if history:
-            history.observation(now=now, key=key, priority=a.priority, quota=q)
+        if history and mode != "plan":
+            history.observation(now=now, key=key, priority=a.priority or 0, quota=q)
     if mode != "restore" and state.probes_blocked:
         problems.append("chatgpt.com probes suspended after HTTP 403")
-    targets = (
-        priorities(quotas, now, state.baseline)
-        if mode != "restore"
-        else dict.fromkeys(managed, state.baseline)
-    )
+    targets: dict[str, int | None] = {}
+    if mode == "restore":
+        for key in managed:
+            targets[key] = None if state.entries[key].originally_unset else state.baseline
+    else:
+        targets.update(priorities(quotas, now, state.baseline))
     if mode != "plan":
         save()
     # Promote the replacement before demoting the old winner.
     changes = 0
 
-    def write_order(pair: tuple[str, int]) -> tuple[bool, int]:
+    def write_order(pair: tuple[str, int | None]) -> tuple[bool, int]:
         key, target = pair
-        return (target <= managed[key].priority, -target)
+        return ((target or 0) <= (managed[key].priority or 0), -(target or 0))
 
     for key, target in sorted(targets.items(), key=write_order):
         a = managed[key]
@@ -176,18 +201,20 @@ def reconcile(
             raise Failure("credential changed during reconciliation")
         entry = state.entries[key]
         entry.pending = target
+        entry.clearing = target is None
         save()
         api.set_priority(a, target)
         updated = api.accounts().get(key)
         if not updated or updated.priority != target:
             raise Failure("priority readback mismatch")
-        if history:
-            history.change(now, key, a.priority, target)
+        if history and mode != "plan":
+            history.change(now, key, a.priority or 0, target or 0)
         entry.last = target
         entry.pending = None
+        entry.clearing = False
         save()
         changes += 1
-    if history:
+    if history and mode != "plan":
         history.commit()
     print(
         f"mode={mode} managed={len(managed)} fresh={sum(bool(q) for q in quotas.values())} changed={changes}"

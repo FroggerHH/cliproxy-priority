@@ -70,7 +70,7 @@ class Account:
     name: str
     index: str
     account_id: str
-    priority: int
+    priority: int | None
     enabled: bool
     unavailable: bool
     quota: Quota | None
@@ -107,11 +107,14 @@ class Management:
             if (
                 row["provider"] != "codex"
                 or row["runtime_only"]
+                or row.get("source", "file") != "file"
                 or not row["name"].endswith(".json")
             ):
                 continue
             account_id = (row.get("id_token") or {}).get("chatgpt_account_id", "")
-            if not account_id or not row["auth_index"] or type(row.get("priority")) is not int:
+            if not account_id or not row["auth_index"]:
+                continue
+            if "priority" in row and type(row["priority"]) is not int:
                 continue
             if type(row["disabled"]) is not bool or type(row["unavailable"]) is not bool:
                 raise Failure("invalid account state")
@@ -119,7 +122,7 @@ class Management:
                 row["name"],
                 row["auth_index"],
                 account_id,
-                row["priority"],
+                row.get("priority"),
                 not row["disabled"],
                 row["unavailable"],
                 parse_signals(row.get("quota", {})),
@@ -150,7 +153,7 @@ class Management:
             raise Failure(f"usage HTTP {int(data['status_code'])}")
         return parse_usage(data["body"], now)
 
-    def set_priority(self, account: Account, target: int) -> None:
+    def set_priority(self, account: Account, target: int | None) -> None:
         result = self.request(
             "PATCH", "credentials/fields", json={"name": account.name, "priority": target}
         )

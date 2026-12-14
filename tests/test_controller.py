@@ -56,7 +56,11 @@ class Server:
             assert r.url.path.endswith("/credentials/fields")
             assert set(body) == {"name", "priority"}
             self.patches.append(body)
-            next(a for a in self.rows if a["name"] == body["name"])["priority"] = body["priority"]
+            target = next(a for a in self.rows if a["name"] == body["name"])
+            if body["priority"] is None:
+                target.pop("priority", None)
+            else:
+                target["priority"] = body["priority"]
             if self.timeout:
                 raise httpx.ReadTimeout("secret")
             return httpx.Response(200, json={"status": "ok"})
@@ -221,3 +225,105 @@ def test_substitute_account_not_modified(scenario):
     server.rows[0]["id_token"]["chatgpt_account_id"] = "different"
     run()
     assert server.rows[0]["priority"] == -5
+
+
+def unranked(name="new"):
+    item = row(name, 2)
+    del item["priority"]
+    return item
+
+
+def test_discovery_history_and_restore(scenario, tmp_path):
+    from contextlib import closing
+
+    from cliproxy_priority.history import History
+
+    server, run, path = scenario
+    legacy = json.loads(path.read_text())
+    legacy["version"] = 1
+    for v in legacy["entries"].values():
+        del v["originally_unset"], v["clearing"]
+    path.write_text(json.dumps(legacy))
+    server.rows.extend([unranked(), unranked("second")])
+    run("plan")
+    assert json.loads(path.read_text()) == legacy
+    with (
+        httpx.Client(base_url=BASE, transport=httpx.MockTransport(server)) as client,
+        closing(History(tmp_path / "audit")) as h,
+    ):
+        state = State.load(path)
+        reconcile(Management(client), state, lambda: state.save(path), NOW, "apply", h)
+        assert len(state.entries) == 4
+        assert {r[1] for r in h.recent() if r[-1]} == set(state.entries)
+    assert [a["priority"] for a in server.rows] == [-4, -2, -3, -3]
+    run()
+    assert len(server.patches) == 4
+    run("restore")
+    run("restore")
+    assert len(server.patches) == 8
+    assert all("priority" not in a for a in server.rows[2:])
+    assert all(a["priority"] == -5 for a in server.rows[:2])
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"disabled": True},
+        {"runtime_only": True},
+        {"source": "config"},
+        {"provider": "claude"},
+        {"priority": 0},
+        {"priority": -5},
+        {"priority": True},
+        {"priority": "7"},
+        {"id_token": {}},
+        {"name": "virtual"},
+    ],
+)
+def test_unmanaged_records(scenario, fields):
+    server, run, path = scenario
+    server.rows.append(unranked() | fields)
+    run()
+    assert len(State.load(path).entries) == 2
+    assert server.rows[-1] == unranked() | fields
+
+
+def test_enabled_later_and_manual_unset(scenario):
+    server, run, path = scenario
+    new = unranked()
+    new["disabled"] = True
+    server.rows.append(new)
+    run()
+    assert len(State.load(path).entries) == 2
+    new["disabled"] = False
+    run("observe")
+    assert len(State.load(path).entries) == 3 and "priority" not in new
+    run()
+    del new["priority"]
+    with pytest.raises(Failure, match="manual"):
+        run()
+    assert "priority" not in new
+
+
+def test_recover_lost_clear_response(scenario):
+    server, run, path = scenario
+    server.rows.append(unranked())
+    run()
+    server.timeout = True
+    with pytest.raises(httpx.ReadTimeout):
+        run("restore")
+    assert any(e.clearing for e in State.load(path).entries.values())
+    server.timeout = False
+    run("restore")
+    assert "priority" not in server.rows[-1]
+    assert not any(e.clearing for e in State.load(path).entries.values())
+
+
+def test_initial_unset_and_manual_zero(scenario):
+    server, run, path = scenario
+    server.rows.append(unranked())
+    run("observe")
+    server.rows[-1]["priority"] = 0
+    with pytest.raises(Failure, match="manual"):
+        run()
+    assert server.rows[-1]["priority"] == 0
