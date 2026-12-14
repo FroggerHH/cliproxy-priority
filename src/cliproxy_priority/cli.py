@@ -26,6 +26,7 @@ def run() -> None:
             "status",
             "history",
             "doctor",
+            "explain",
         ),
         nargs="?",
         default="plan",
