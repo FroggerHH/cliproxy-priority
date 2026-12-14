@@ -1,0 +1,22 @@
+[Unit]
+Description=Reconcile Codex quota priorities in CLIProxyAPI
+Requisite=cli-proxy-api.service
+After=cli-proxy-api.service
+PartOf=cli-proxy-api.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/cliproxy-priority
+ExecStart=%h/.local/share/cliproxy-priority/.venv/bin/cliproxy-priority apply
+LoadCredential=management-key:%h/.config/cliproxy-priority/management-key
+StateDirectory=cliproxy-priority
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=100s
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryMax=128M
+TasksMax=8
+LimitCORE=0

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check CLIProxyAPI quota priorities every five minutes
+PartOf=cli-proxy-api.service
+
+[Timer]
+OnActiveSec=20s
+OnUnitInactiveSec=5min
+AccuracySec=5s
+
+[Install]
+WantedBy=cli-proxy-api.service
